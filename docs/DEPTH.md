@@ -31,3 +31,8 @@
 | TRAP-50 | 监测实验分组流量配比偏斜（SRM）及异常失败率，超阈值立即触发护栏告警与熔断 | `src/scaffoldkit/fatigue_metrics/cycle_sensor.py` | `tests/test_fatigue_metrics.py::TestTrussKitTelemetry::test_srm_guardrail_breach_detection` |
 | TRAP-53 | 上游词典、目录、禁售或遥测任一变更均推进对应世代位并向回执与审计模块实时传播 | `src/scaffoldkit/handover_log/service.py` | `tests/test_handover_log.py::TestTrussKitAudit::test_edition_vector_propagation` |
 | TRAP-54 | 脏查询、空白字符或过期凭据进入请求链时优雅退化并返回清晰可观测状态，不崩溃 | `src/scaffoldkit/rigging_parser/service.py` | `tests/test_rigging_parser.py::TestTrussKitLexicon::test_dirty_query_graceful_degradation` |
+| TRAP-55 | 同一简称指向不同规格时，等价组仅基于查询时刻生效的规则展开，旧型号别名进入召回词但等价组标识符不污染词条 | `src/scaffoldkit/rigging_parser/truss_lexicon.py` | `tests/test_rigging_parser.py::TestTrussKitLexicon::test_equivalence_expansion_recovers_old_alias` |
+| TRAP-56 | 词典子串规则只允许部分命中：原文 token 与字符区间保留、规范词仅作扩展，错规格不得整体挤掉原本匹配的件；精确命中才整段改写 | `src/scaffoldkit/rigging_parser/truss_lexicon.py` | `tests/test_rigging_parser.py::TestTrussKitLexicon::test_partial_substring_rule_keeps_original_token` |
+| TRAP-57 | 晚于查询时刻生效或已过期的词典规则不参与改写、等价展开或召回，窗口按左闭右开判定边界 | `src/scaffoldkit/rigging_parser/service.py` | `tests/test_rigging_parser.py::TestTrussKitLexicon::test_future_and_expired_rules_never_rewrite_or_expand` |
+| TRAP-58 | 副通道（编码前缀/规格标签/分区）在整个可见候选池独立打分并与主通道取并集 RRF 融合，主通道零分时仅凭前缀/标签命中的扣件仍可独立召回 | `src/scaffoldkit/kit_candidates/cooccur_recall.py` | `tests/test_kit_candidates.py::TestTrussKitRecall::test_secondary_channel_recalls_independently` |
+| TRAP-59 | 词典更新单调推进 lexicon 世代，旧版签发回执在核验与反馈提交时按四维世代摘要拦截（409） | `src/scaffoldkit/handover_log/service.py` | `tests/test_end_to_end.py::TestTrussKitEndToEnd::test_http_stale_receipt_returns_409_and_reload_persists` |

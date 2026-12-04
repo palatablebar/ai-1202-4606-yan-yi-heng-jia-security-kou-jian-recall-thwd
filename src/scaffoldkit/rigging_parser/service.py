@@ -3,8 +3,10 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from scaffoldkit.rigging_parser.contracts import TrussKitParsedQuery, TrussKitTermRule
 from scaffoldkit.rigging_parser.truss_lexicon import (
+    scf_active_equivalence_classes,
     scf_build_equivalence_classes,
     scf_detect_rule_overlaps,
+    scf_expand_equivalence_terms,
     scf_merge_dialog_context,
     scf_rewrite_with_spans,
     scf_select_best_rules,
@@ -89,6 +91,9 @@ class TrussKitLexiconService:
         for scf_ct in scf_carry:
             if scf_ct not in scf_exp:
                 scf_exp.append(scf_ct)
+        # 等价展开仅使用查询时刻生效的规则：未生效/已过期规则不参与改写或召回。
+        scf_active_eq = scf_active_equivalence_classes(scf_rules, scf_at)
+        scf_exp = scf_expand_equivalence_terms(scf_exp, scf_active_eq)
         scf_eq = scf_build_equivalence_classes(scf_rules)
         scf_ovs = scf_detect_rule_overlaps(scf_rules)
         return TrussKitParsedQuery(

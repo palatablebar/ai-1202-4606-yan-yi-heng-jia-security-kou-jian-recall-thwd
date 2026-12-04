@@ -95,6 +95,45 @@ def scf_build_equivalence_classes(scf_rules: Sequence[TrussKitTermRule]) -> Dict
     return scf_classes
 
 
+def scf_active_equivalence_classes(
+    scf_rules: Sequence[TrussKitTermRule],
+    scf_at: str,
+) -> Dict[str, Tuple[str, ...]]:
+    """仅基于查询时刻生效（左闭右开窗口内）的规则构建等价组。
+
+    晚于查询时刻生效或已经过期的规则不参与等价展开与召回。
+    """
+    scf_live = [r for r in scf_rules if r.scf_eff_start <= scf_at < r.scf_eff_end]
+    return scf_build_equivalence_classes(scf_live)
+
+
+def scf_expand_equivalence_terms(
+    scf_terms: Sequence[str],
+    scf_active_classes: Dict[str, Tuple[str, ...]],
+) -> List[str]:
+    """把命中等价组的旧型号/别名成员追加为召回词，同时保留原词顺序。"""
+    scf_out: List[str] = []
+    scf_seen = set()
+
+    def _take(scf_w: str) -> None:
+        scf_cl = scf_w.strip().lower()
+        if scf_cl and scf_cl not in scf_seen:
+            scf_seen.add(scf_cl)
+            scf_out.append(scf_cl)
+
+    for scf_tm in scf_terms:
+        _take(scf_tm)
+    for scf_members in scf_active_classes.values():
+        scf_hit = any(t.strip().lower() in scf_members for t in scf_terms)
+        if not scf_hit:
+            continue
+        for scf_member in scf_members:
+            # 等价组标识符（如 rig-swivel）不是业务词条，不进入召回词。
+            if scf_member and not scf_member.startswith("rig-"):
+                _take(scf_member)
+    return scf_out
+
+
 def scf_select_best_rules(scf_rules: Sequence[TrussKitTermRule], scf_at: str) -> Dict[str, TrussKitTermRule]:
     scf_active: Dict[str, List[TrussKitTermRule]] = {}
     for scf_rule in scf_rules:
@@ -114,11 +153,23 @@ def scf_rewrite_with_spans(
     rigkit_query: str,
     scf_active_map: Dict[str, TrussKitTermRule],
 ) -> Tuple[str, str, List[TrussKitTokenSpan], List[str]]:
+    """按生效规则改写查询并保留原文字符区间。
+
+    匹配分两级，防止错规格挤掉原本匹配的件：
+    - ``exact``：token 与规则源词完全相等时才整段改写为规范词；
+    - ``partial``：仅子串命中时不改写原 token（原文进入召回词），只把规范词
+      作为扩展词追加，并在 span 上标注部分命中与命中的源词。
+    """
     scf_cspans, scf_norm_txt, _ = scf_project_nfkc_offsets(rigkit_query)
     scf_tok_spans: List[TrussKitTokenSpan] = []
     scf_parts: List[str] = []
     scf_exp: List[str] = []
     scf_seen = set()
+
+    def _push_term(scf_w: str) -> None:
+        if scf_w and scf_w not in scf_seen:
+            scf_seen.add(scf_w)
+            scf_exp.append(scf_w)
 
     for scf_m in _SCF_TOKEN_RE.finditer(scf_norm_txt):
         scf_ns, scf_ne = scf_m.start(), scf_m.end()
@@ -128,19 +179,36 @@ def scf_rewrite_with_spans(
         scf_oe = scf_cspans[scf_ne - 1][1]
         scf_surf = rigkit_query[scf_os:scf_oe]
         scf_tn = scf_m.group(0)
-        scf_hit_rule = scf_active_map.get(scf_tn)
-        if scf_hit_rule is None:
+        scf_exact = scf_active_map.get(scf_tn)
+        scf_partial_key = ""
+        scf_partial_rule: TrussKitTermRule | None = None
+        if scf_exact is None:
             for scf_sk in sorted(scf_active_map, key=lambda k: (-len(k), k)):
-                if scf_sk in scf_tn:
-                    scf_hit_rule = scf_active_map[scf_sk]
+                if scf_sk and scf_sk in scf_tn:
+                    scf_partial_key = scf_sk
+                    scf_partial_rule = scf_active_map[scf_sk]
                     break
-        if scf_hit_rule is not None:
-            _, scf_cn, _ = scf_project_nfkc_offsets(scf_hit_rule.scf_canon_dst)
+        if scf_exact is not None:
+            _, scf_cn, _ = scf_project_nfkc_offsets(scf_exact.scf_canon_dst)
             scf_rw = scf_cn.strip()
-            scf_rid = scf_hit_rule.scf_rule_id
+            scf_rid = scf_exact.scf_rule_id
+            scf_kind = "exact"
+            scf_mkey = scf_tn
+        elif scf_partial_rule is not None:
+            _, scf_cn, _ = scf_project_nfkc_offsets(scf_partial_rule.scf_canon_dst)
+            scf_canon = scf_cn.strip()
+            # 部分命中保留原 token 文本，规范词仅作扩展，避免错规格整体挤出原匹配。
+            scf_rw = scf_tn
+            scf_rid = scf_partial_rule.scf_rule_id
+            scf_kind = "partial"
+            scf_mkey = scf_partial_key
+            for scf_w in scf_canon.split():
+                _push_term(scf_w)
         else:
             scf_rw = scf_tn
             scf_rid = ""
+            scf_kind = "none"
+            scf_mkey = ""
         scf_tok_spans.append(
             TrussKitTokenSpan(
                 scf_surface=scf_surf,
@@ -149,16 +217,16 @@ def scf_rewrite_with_spans(
                 scf_orig_end=scf_oe,
                 scf_rewritten=scf_rw,
                 scf_rule_id=scf_rid,
+                scf_match_kind=scf_kind,
+                scf_matched_key=scf_mkey,
             )
         )
         scf_parts.append(scf_rw)
-        for scf_w in scf_rw.split():
-            if scf_w and scf_w not in scf_seen:
-                scf_seen.add(scf_w)
-                scf_exp.append(scf_w)
-        if scf_tn and scf_tn not in scf_seen:
-            scf_seen.add(scf_tn)
-            scf_exp.append(scf_tn)
+        if scf_exact is not None:
+            for scf_w in scf_rw.split():
+                _push_term(scf_w)
+        # 原文 token 始终进入召回词，保证部分命中/未命中时原本能匹配的件不被挤掉。
+        _push_term(scf_tn)
 
     return scf_norm_txt, " ".join(scf_parts), scf_tok_spans, scf_exp
 

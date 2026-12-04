@@ -32,6 +32,8 @@ class TrussKitTokenSpan:
     scf_orig_end: int
     scf_rewritten: str
     scf_rule_id: str = ""
+    scf_match_kind: str = "none"
+    scf_matched_key: str = ""
 
     def serialize_scf_span(self) -> Dict[str, Any]:
         return {
@@ -41,6 +43,8 @@ class TrussKitTokenSpan:
             "orig_end": self.scf_orig_end,
             "rewritten": self.scf_rewritten,
             "rule_id": self.scf_rule_id,
+            "match_kind": self.scf_match_kind,
+            "matched_key": self.scf_matched_key,
         }
 
 

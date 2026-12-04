@@ -93,6 +93,96 @@ class TestTrussKitLexicon(unittest.TestCase):
         parsed = self.svc.parse_scf_request("旧季临时缩写", "2026-12-02T10:00:00Z")
         self.assertNotIn("已作废标准名", parsed.scf_terms)
 
+    def test_future_and_expired_rules_never_rewrite_or_expand(self) -> None:
+        """晚于查询时刻生效或已经过期的规则不参与改写、等价展开或召回。"""
+        self.svc.upsert_scf_rule(
+            {
+                "rule_id": "L-FUTURE-01",
+                "source": "未来缩写",
+                "canonical": "未来规范词",
+                "priority": 99,
+                "equiv_group": "grp-future",
+                "eff_start": "2027-06-01T00:00:00Z",
+                "eff_end": "2028-01-01T00:00:00Z",
+            },
+            "2026-12-02T10:00:00Z",
+        )
+        self.svc.upsert_scf_rule(
+            {
+                "rule_id": "L-PAST-01",
+                "source": "过期缩写",
+                "canonical": "过期规范词",
+                "priority": 99,
+                "equiv_group": "grp-past",
+                "eff_start": "2025-01-01T00:00:00Z",
+                "eff_end": "2025-12-31T00:00:00Z",
+            },
+            "2026-12-02T10:00:00Z",
+        )
+        parsed = self.svc.parse_scf_request("未来缩写 过期缩写", "2026-12-02T10:00:00Z")
+        self.assertNotIn("未来规范词", parsed.scf_terms)
+        self.assertNotIn("过期规范词", parsed.scf_terms)
+        self.assertTrue(all(sp.scf_match_kind == "none" for sp in parsed.scf_spans))
+        # 窗口边界左闭右开：起点时刻生效，终点时刻已失效
+        self.svc.upsert_scf_rule(
+            {
+                "rule_id": "L-EDGE-01",
+                "source": "边界缩写",
+                "canonical": "边界规范词",
+                "priority": 99,
+                "equiv_group": "grp-edge",
+                "eff_start": "2026-12-02T10:00:00Z",
+                "eff_end": "2026-12-02T11:00:00Z",
+            },
+            "2026-12-02T09:00:00Z",
+        )
+        on_start = self.svc.parse_scf_request("边界缩写", "2026-12-02T10:00:00Z")
+        self.assertIn("边界规范词", on_start.scf_terms)
+        on_end = self.svc.parse_scf_request("边界缩写", "2026-12-02T11:00:00Z")
+        self.assertNotIn("边界规范词", on_end.scf_terms)
+
+    def test_equivalence_expansion_recovers_old_alias(self) -> None:
+        """同一简称的等价组成员（含旧型号别名）展开为召回词以找回旧件。"""
+        parsed = self.svc.parse_scf_request("重型快拆扣", "2026-12-02T10:00:00Z")
+        terms = list(parsed.scf_terms)
+        self.assertIn("50mm铝桁架旋转双扣件", terms)
+        # S-01 与 S-02 经别名/规范词连通在同一等价类，低优先规范词也应可被找回
+        self.assertIn("轻型展板塑料卡扣", terms)
+        # 等价组标识符不是业务词条，不得污染召回词
+        self.assertNotIn("rig-swivel", terms)
+
+    def test_partial_substring_rule_keeps_original_token(self) -> None:
+        """错规格防护：仅子串命中时保留原 token，规范词只作扩展，不整体挤掉原匹配。"""
+        self.svc.upsert_scf_rule(
+            {
+                "rule_id": "L-SHORT-01",
+                "source": "快拆",
+                "canonical": "塑料展板卡扣",
+                "priority": 10,
+                "equiv_group": "grp-short",
+                "eff_start": "2026-01-01T00:00:00Z",
+                "eff_end": "2027-01-01T00:00:00Z",
+            },
+            "2026-12-02T10:00:00Z",
+        )
+        parsed = self.svc.parse_scf_request("快拆扣主架专用", "2026-12-02T10:00:00Z")
+        span = parsed.scf_spans[0]
+        self.assertEqual(span.scf_match_kind, "partial")
+        self.assertEqual(span.scf_matched_key, "快拆")
+        self.assertEqual(span.scf_rewritten, "快拆扣主架专用")
+        self.assertIn("快拆扣主架专用", parsed.scf_terms)
+        self.assertIn("塑料展板卡扣", parsed.scf_terms)
+        # 字符区间仍指向原文且合法
+        self.assertEqual(parsed.rigkit_query[span.scf_orig_start:span.scf_orig_end], "快拆扣主架专用")
+
+    def test_exact_match_still_fully_rewritten(self) -> None:
+        """精确命中规则仍整段改写，并标注 exact。"""
+        parsed = self.svc.parse_scf_request("重型快拆扣", "2026-12-02T10:00:00Z")
+        span = next(sp for sp in parsed.scf_spans if sp.scf_normalized == "重型快拆扣")
+        self.assertEqual(span.scf_match_kind, "exact")
+        self.assertEqual(span.scf_rule_id, "S-01")
+        self.assertEqual(span.scf_rewritten, "50mm铝桁架旋转双扣件")
+
     def test_dialog_history_carryover(self) -> None:
         parsed = self.svc.parse_scf_request(
             "确认细则",

@@ -81,6 +81,42 @@ class TestTrussKitRecall(unittest.TestCase):
         self.assertGreaterEqual(len(res.scf_hits), 1)
         self.assertIsInstance(res.serialize_scf_recall()["hits"][0]["matched_terms"], list)
 
+    def test_secondary_channel_recalls_independently(self) -> None:
+        """仅凭编码前缀/规格标签/分区命中的扣件，主通道零分时副通道仍可独立召回。"""
+        from scaffoldkit.kit_candidates.cooccur_recall import (
+            scf_bm25_scores,
+            scf_execute_recall,
+        )
+
+        items = self.cat.list_scf_items()
+        vis = self.rest.evaluate_scf_items(items, "2026-12-02T10:00:00Z", None)
+        vitems = [it for it in items if it.kit_id in set(vis.scf_visible_ids)]
+        # 主通道对生造词必然零分；分区加分只存在于副通道。
+        bmap, _ = scf_bm25_scores(vitems, ["域外语义词xyz"])
+        self.assertEqual(bmap, {})
+        res = scf_execute_recall(vitems, ["域外语义词xyz"], scf_tzone="T400方架")
+        hit_ids = {h.kit_id for h in res.scf_hits}
+        self.assertEqual(res.scf_status, "SCF_OK")
+        self.assertTrue(hit_ids)
+        # 召回全部来自副通道：bm25 分为 0、副通道原始分为正
+        self.assertTrue(all(h.scf_bm25 == 0.0 and h.scf_sec_raw > 0.0 for h in res.scf_hits))
+        # 仅 T400 分区件被独立召回
+        self.assertTrue(hit_ids <= {"SCF-601", "SCF-602"})
+
+    def test_secondary_only_hit_survives_rrf_fusion(self) -> None:
+        """副通道独立召回的件与主通道候选取并集后仍保留在 RRF 融合结果中。"""
+        from scaffoldkit.kit_candidates.cooccur_recall import _scf_dual_pass
+
+        items = self.cat.list_scf_items()
+        vis = self.rest.evaluate_scf_items(items, "2026-12-02T10:00:00Z", None)
+        vitems = [it for it in items if it.kit_id in set(vis.scf_visible_ids)]
+        # 混合查询：主通道命中部分件，副通道按分区再补入其它件
+        hits = _scf_dual_pass(vitems, ["重型快拆扣"], "T400方架", 1.0, 1.0, 0)
+        ids = [h.kit_id for h in hits]
+        self.assertTrue(ids)
+        scores = [h.scf_rrf for h in hits]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -188,6 +188,77 @@ class TestTrussKitEndToEnd(unittest.TestCase):
         st400, _ = self._http("POST", "/api/v1/catalog/stage", {"batch_id": "bad", "rows": "not-a-list"})
         self.assertEqual(st400, 400)
 
+    def test_alias_rewrite_spans_and_equivalence_recall_chain(self) -> None:
+        """需求 1-3：缩写改写保留字符区间，等价展开找回旧件，子串规则不挤掉原匹配。"""
+        st, qr = self._http(
+            "POST",
+            "/api/v1/kits",
+            {'text': '重型快拆扣 主架', 'at': '2026-12-02T10:00:00Z', 'zone': 'T400方架'},
+        )
+        self.assertEqual(st, 200)
+        spans = qr["query_analysis"]["spans"]
+        self.assertTrue(all(0 <= s["orig_start"] < s["orig_end"] <= len("重型快拆扣 主架") for s in spans))
+        hit = next(s for s in spans if s["normalized"] == "重型快拆扣")
+        self.assertEqual(hit["match_kind"], "exact")
+        self.assertEqual(hit["rule_id"], "S-01")
+        # 等价展开把同组旧别名带入召回词
+        self.assertIn("轻型展板塑料卡扣", qr["query_analysis"]["expanded_terms"])
+        self.assertGreaterEqual(len(qr["approved_kits"]), 1)
+
+        # 子串规则只做部分命中：原文保留，错规格不整体挤出
+        self._http(
+            "POST",
+            "/api/v1/lexicon",
+            {
+                "rule_id": "L-E2E-SHORT",
+                "source": "快拆",
+                "canonical": "塑料展板卡扣",
+                "priority": 10,
+                "equiv_group": "e2e-short",
+                "eff_start": "2026-01-01T00:00:00Z",
+                "eff_end": "2027-01-01T00:00:00Z",
+                "at": "2026-12-02T11:20:00Z",
+            },
+        )
+        st2, qr2 = self._http(
+            "POST",
+            "/api/v1/kits",
+            {'text': '快拆扣主架专用', 'at': '2026-12-02T11:21:00Z'},
+        )
+        self.assertEqual(st2, 200)
+        span = qr2["query_analysis"]["spans"][0]
+        self.assertEqual(span["match_kind"], "partial")
+        self.assertEqual(span["rewritten"], "快拆扣主架专用")
+        self.assertIn("快拆扣主架专用", qr2["query_analysis"]["expanded_terms"])
+
+    def test_time_window_rules_and_secondary_channel_e2e(self) -> None:
+        """需求 4-5：未生效规则不改写；副通道在主通道零分时独立召回。"""
+        self._http(
+            "POST",
+            "/api/v1/lexicon",
+            {
+                "rule_id": "L-E2E-FUTURE",
+                "source": "未来缩写",
+                "canonical": "未来规范词",
+                "priority": 99,
+                "equiv_group": "e2e-future",
+                "eff_start": "2027-06-01T00:00:00Z",
+                "eff_end": "2028-01-01T00:00:00Z",
+                "at": "2026-12-02T11:30:00Z",
+            },
+        )
+        st, qr = self._http(
+            "POST",
+            "/api/v1/kits",
+            {'text': '未来缩写', 'at': '2026-12-02T11:31:00Z', 'zone': 'T400方架'},
+        )
+        self.assertEqual(st, 200)
+        self.assertNotIn("未来规范词", qr["query_analysis"]["expanded_terms"])
+        # 主通道对该生造词零命中，但副通道按分区独立召回 T400 可见件
+        self.assertTrue(all(h["bm25_raw"] == 0.0 for h in qr["recall"]["hits"]))
+        self.assertTrue(any(h["secondary_raw"] > 0.0 for h in qr["recall"]["hits"]))
+        self.assertGreaterEqual(len(qr["recall"]["hits"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,9 @@
 - `GET /routes` → `200 OK`：返回全部已注册路由清单。
 - `GET /api/v1/editions` → `200 OK`：返回当前四维世代号与有效 Schema。
 - `GET|POST /api/v1/kits` → `200 OK`：执行主查询，返回 `approved_kits`、词典解析、可见性决策、召回轨迹、遥测摘要及绑定世代的 `receipt`。
+  - 词典改写的每个 token span 标注 `match_kind`：`exact`（精确命中整段改写）、`partial`（仅子串命中，保留原文与字符区间，规范词仅作扩展，防止错规格挤掉原匹配）、`none`。
+  - `expanded_terms` 融合改写词、原文 token 与查询时刻生效规则的等价组成员（旧型号别名可召回，等价组标识符不入词）；未生效或已过期规则一律不参与。
+  - 召回为词条主通道与编码前缀/规格标签/分区副通道双路并集 RRF：副通道在全候选池独立打分，主通道零分时仍可仅凭前缀/标签/分区独立召回。
 - `POST /api/v1/lexicon` → `200 OK` / `400 Bad Request`：写入或更新词典规则并递增 `lexicon` 世代。
 - `POST /api/v1/catalog/stage` → `200 OK`：校验待发布批次，合法行写入暂存表，非法行原样返回至 `rejected`。
 - `POST /api/v1/catalog/publish` → `200 OK` / `409 Conflict`：校验 `expected_generation` 乐观锁后签发新世代。

@@ -65,11 +65,8 @@ def scf_bm25_scores(
             scf_tf[scf_t] = scf_tf.get(scf_t, 0) + 1
         scf_tot = 0.0
         scf_matched: List[str] = []
-        scf_blob = f"{rig_pack.rigkit_title} {rig_pack.rigkit_code} {' '.join(rig_pack.scf_tags)} {rig_pack.scf_meta.get('passage', '')}".lower()
         for scf_qt in scf_exp_q:
             scf_fr = scf_tf.get(scf_qt, 0)
-            if scf_fr == 0 and scf_qt in scf_blob:
-                scf_fr = 1
             if scf_fr > 0:
                 scf_matched.append(scf_qt)
                 scf_dfv = scf_df.get(scf_qt, 1)
@@ -115,15 +112,17 @@ def _scf_dual_pass(
     if not scf_pool:
         return []
     scf_bmap, scf_mmap = scf_bm25_scores(scf_pool, scf_qterms, scf_bscale=scf_bscale)
-    if not scf_bmap:
-        return []
+    # 副通道（编码前缀 / 规格标签）在整个候选池上独立打分，
+    # 仅凭编码前缀或规格标签命中的扣件即使主通道零分也能被独立召回。
     scf_smap: Dict[str, float] = {}
     scf_nmap: Dict[str, str] = {}
     for rig_pack in scf_pool:
-        if rig_pack.kit_id in scf_bmap:
-            scf_sv, scf_nt = scf_secondary_channel_score(rig_pack, scf_qterms, scf_tzone, scf_sscale=scf_sscale)
+        scf_sv, scf_nt = scf_secondary_channel_score(rig_pack, scf_qterms, scf_tzone, scf_sscale=scf_sscale)
+        if scf_sv > 0.0:
             scf_smap[rig_pack.kit_id] = scf_sv
             scf_nmap[rig_pack.kit_id] = scf_nt
+    if not scf_bmap and not scf_smap:
+        return []
 
     scf_bord = sorted(scf_bmap, key=lambda iid: (-scf_bmap[iid], iid))
     scf_sord = sorted(scf_smap, key=lambda iid: (-scf_smap[iid], iid))
@@ -132,15 +131,16 @@ def _scf_dual_pass(
     scf_imap = {it.kit_id: it for it in scf_pool}
 
     scf_out: List[TrussKitRecallHit] = []
-    for scf_iid in scf_bord:
-        scf_ra = scf_brk[scf_iid]
+    # 两通道候选取并集：主通道秩缺失时按末位兜底，副通道同理，保证另一路可独立召回。
+    for scf_iid in sorted(set(scf_brk) | set(scf_srk)):
+        scf_ra = scf_brk.get(scf_iid, len(scf_bord) + 1)
         scf_rb = scf_srk.get(scf_iid, len(scf_sord) + 1)
         scf_rrf = (1.0 / (60.0 + scf_ra)) + (1.0 / (60.0 + scf_rb))
         scf_iw = scf_ips_weight(scf_imap[scf_iid].rigkit_exp_pos)
         scf_out.append(
             TrussKitRecallHit(
                 kit_id=scf_iid,
-                scf_bm25=scf_bmap[scf_iid],
+                scf_bm25=scf_bmap.get(scf_iid, 0.0),
                 scf_sec_raw=scf_smap.get(scf_iid, 0.0),
                 scf_rrf=scf_rrf * (0.85 + 0.15 * scf_iw),
                 scf_ips=scf_iw,
